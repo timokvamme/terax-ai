@@ -52,7 +52,12 @@ export const SHORTCUTS: Shortcut[] = [
     id: "settings.open",
     label: "Open settings",
     group: "General",
-    defaultBindings: [{ [MOD_PROP]: true, key: "," }],
+    // Axiom: Ctrl+Alt+S in addition to Ctrl+, to match Obsidian's "settings"
+    // ergonomics. Both bindings stay active; either fires the same handler.
+    defaultBindings: [
+      { [MOD_PROP]: true, key: "," },
+      { [MOD_PROP]: true, alt: true, key: "s" },
+    ],
   },
   {
     id: "shortcuts.open",
