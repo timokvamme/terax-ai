@@ -62,6 +62,7 @@ import {
 } from "@/modules/terminal";
 import { ThemeProvider } from "@/modules/theme";
 import { UpdaterDialog } from "@/modules/updater";
+import { CommandPalette, useDoubleShift } from "@/modules/palette";
 import { homeDir } from "@tauri-apps/api/path";
 import type { SearchAddon } from "@xterm/addon-search";
 import { AnimatePresence, motion } from "motion/react";
@@ -98,7 +99,7 @@ export default function App() {
     splitActivePane,
     closeActivePane,
     closePaneByLeaf,
-  } = useTabs({ cwd: "C:/code/projects/obsidian_vault/maia" });
+  } = useTabs({ cwd: "C:/code/projects/obsidian_vault" });
 
   // Mirror `tabs` into a ref so callbacks scheduled with `setTimeout`
   // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
@@ -142,6 +143,9 @@ export default function App() {
   }, []);
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  // Axiom: Obsidian-style double-Shift to open the command palette.
+  useDoubleShift(() => setPaletteOpen((v) => !v));
   const [newEditorOpen, setNewEditorOpen] = useState(false);
   const miniOpen = useChatStore((s) => s.mini.open);
   const openMini = useChatStore((s) => s.openMini);
@@ -218,13 +222,13 @@ export default function App() {
     }
   }, [tabs]);
 
-  // Axiom: explorer root is PINNED to the workspace project (Obsidian-style),
-  // not the active terminal's cwd. The terminal can `cd` anywhere and the
-  // file tree stays put. `inheritedCwdForNewTab` still respects terminal cwd
-  // so new terminals open where the last one was.
-  const AXIOM_WORKSPACE_ROOT = "C:/code/projects/obsidian_vault/maia";
+  // Axiom: explorer root is PINNED to the vault (Obsidian-style), not the
+  // active terminal's cwd. Terminal can `cd` anywhere and the file tree
+  // stays put. `inheritedCwdForNewTab` still respects terminal cwd so new
+  // terminals open where the last one was.
+  const AXIOM_VAULT_ROOT = "C:/code/projects/obsidian_vault";
   const { inheritedCwdForNewTab } = useWorkspaceCwd(activeTab, tabs, home);
-  const explorerRoot = AXIOM_WORKSPACE_ROOT;
+  const explorerRoot = AXIOM_VAULT_ROOT;
 
   useEffect(() => {
     setActiveSearchAddon(
@@ -897,6 +901,12 @@ export default function App() {
           <ShortcutsDialog
             open={shortcutsOpen}
             onOpenChange={setShortcutsOpen}
+          />
+
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            shortcutHandlers={shortcutHandlers}
           />
 
           <NewEditorDialog
