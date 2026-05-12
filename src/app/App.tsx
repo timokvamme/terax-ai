@@ -98,7 +98,7 @@ export default function App() {
     splitActivePane,
     closeActivePane,
     closePaneByLeaf,
-  } = useTabs();
+  } = useTabs({ cwd: "C:/code/projects/obsidian_vault/maia" });
 
   // Mirror `tabs` into a ref so callbacks scheduled with `setTimeout`
   // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
@@ -218,11 +218,13 @@ export default function App() {
     }
   }, [tabs]);
 
-  const { explorerRoot, inheritedCwdForNewTab } = useWorkspaceCwd(
-    activeTab,
-    tabs,
-    home,
-  );
+  // Axiom: explorer root is PINNED to the workspace project (Obsidian-style),
+  // not the active terminal's cwd. The terminal can `cd` anywhere and the
+  // file tree stays put. `inheritedCwdForNewTab` still respects terminal cwd
+  // so new terminals open where the last one was.
+  const AXIOM_WORKSPACE_ROOT = "C:/code/projects/obsidian_vault/maia";
+  const { inheritedCwdForNewTab } = useWorkspaceCwd(activeTab, tabs, home);
+  const explorerRoot = AXIOM_WORKSPACE_ROOT;
 
   useEffect(() => {
     setActiveSearchAddon(

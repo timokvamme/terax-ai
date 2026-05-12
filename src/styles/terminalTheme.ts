@@ -53,12 +53,14 @@ export const syntaxPalette = {
  */
 export function buildTerminalTheme(): ITheme {
   const t = readAppTokens();
+  const bg = t.background && t.background !== "" ? t.background : "#0a0a0a";
+  const fg = t.foreground && t.foreground !== "" ? t.foreground : "#fafafa";
   return {
-    background: t.background,
-    foreground: t.foreground,
-    cursor: t.foreground,
-    cursorAccent: t.background,
-    selectionBackground: t.accent,
+    background: bg,
+    foreground: fg,
+    cursor: fg,
+    cursorAccent: bg,
+    selectionBackground: t.accent || "#264f78",
     ...ansi,
   };
 }
