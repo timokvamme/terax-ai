@@ -1,0 +1,8 @@
+# Archon repo config for Terax (axiom).
+#
+# axiom's working branch is `axiom-main`, and its GitHub remote is named
+# `upstream` (fork of crynta/terax-ai) — there is no `origin`, so Archon's
+# origin-based default-branch auto-detection fails. Pin the base branch
+# explicitly so worktrees fork from the right place.
+worktree:
+  baseBranch: axiom-main
