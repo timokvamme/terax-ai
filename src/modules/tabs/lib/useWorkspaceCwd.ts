@@ -33,8 +33,5 @@ export function useWorkspaceCwd(
     return home ?? undefined;
   }, [focusedTab, tabs, home]);
 
-  return useMemo(
-    () => ({ inheritedCwdForNewTab }),
-    [inheritedCwdForNewTab],
-  );
+  return useMemo(() => ({ inheritedCwdForNewTab }), [inheritedCwdForNewTab]);
 }

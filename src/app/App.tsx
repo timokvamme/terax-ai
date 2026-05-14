@@ -29,6 +29,7 @@ import { useAgentsStore } from "@/modules/ai/store/agentsStore";
 import { useSnippetsStore } from "@/modules/ai/store/snippetsStore";
 import { NewEditorDialog, type EditorPaneHandle } from "@/modules/editor";
 import { FileExplorer } from "@/modules/explorer";
+import { useProjectRoots } from "@/modules/workspace";
 import {
   type SearchInlineHandle,
   type SearchTarget,
@@ -230,7 +231,14 @@ export default function App() {
     tabs,
     home,
   );
-  const explorerRoot = AXIOM_VAULT_ROOT;
+  // Obsidian-style multi-root workspace: the explorer renders N pinned
+  // project roots from a persisted list. `useWorkspaceCwd` only owns the
+  // "where should a new terminal start?" question — explorer roots are
+  // independent of any tab's cwd.
+  const { roots: projectRoots, addRoot, removeRoot } = useProjectRoots();
+  // For AI-bridge and NewEditorDialog fallbacks: prefer the first pinned
+  // root, else home.
+  const primaryRoot = projectRoots[0] ?? null;
 
   useEffect(() => {
     setActiveSearchAddon(
@@ -730,7 +738,7 @@ export default function App() {
           const t = tabs[i];
           if (t.kind === "terminal" && t.cwd) return t.cwd;
         }
-        return explorerRoot ?? home ?? null;
+        return primaryRoot ?? home ?? null;
       },
       getTerminalContext: () => {
         if (activeTab?.kind !== "terminal") return null;
@@ -744,7 +752,7 @@ export default function App() {
         term.focus();
         return true;
       },
-      getWorkspaceRoot: () => explorerRoot ?? home ?? null,
+      getWorkspaceRoot: () => primaryRoot ?? home ?? null,
       getActiveFile: () =>
         activeTab?.kind === "editor" ? activeTab.path : null,
       openPreview: (url: string) => {
@@ -752,7 +760,7 @@ export default function App() {
         return true;
       },
     });
-  }, [setLive, activeTab, tabs, explorerRoot, home, openPreviewTab]);
+  }, [setLive, activeTab, tabs, primaryRoot, home, openPreviewTab]);
 
   const leafCount = treeLeaves(layout.tree).length;
   const canSplit = leafCount < MAX_LEAVES;
@@ -880,8 +888,10 @@ export default function App() {
               >
                 <div className="h-full border-r border-border/60 bg-card">
                   <FileExplorer
-                    rootPath={explorerRoot}
+                    roots={projectRoots}
                     onOpenFile={handleOpenFile}
+                    onAddRoot={() => void addRoot()}
+                    onRemoveRoot={removeRoot}
                     onPathRenamed={handlePathRenamed}
                     onPathDeleted={handlePathDeleted}
                     onRevealInTerminal={cdInNewTab}
@@ -969,7 +979,7 @@ export default function App() {
           <NewEditorDialog
             open={newEditorOpen}
             onOpenChange={setNewEditorOpen}
-            rootPath={explorerRoot ?? home}
+            rootPath={primaryRoot ?? home}
             onCreated={(path) => handleOpenFile(path, true)}
           />
 
