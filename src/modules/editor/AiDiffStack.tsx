@@ -3,19 +3,21 @@ import type { AiDiffTab, Tab } from "@/modules/tabs";
 import { AiDiffPane } from "./AiDiffPane";
 
 type Props = {
+  /** Tabs already scoped to this leaf. */
   tabs: Tab[];
-  activeId: number;
+  /** Tab id currently visible in this leaf. */
+  activeTabId: number | null;
   onAccept: (approvalId: string) => void;
   onReject: (approvalId: string) => void;
 };
 
-export function AiDiffStack({ tabs, activeId, onAccept, onReject }: Props) {
+export function AiDiffStack({ tabs, activeTabId, onAccept, onReject }: Props) {
   const diffs = tabs.filter((t): t is AiDiffTab => t.kind === "ai-diff");
   if (diffs.length === 0) return null;
   return (
     <div className="relative h-full w-full">
       {diffs.map((t) => {
-        const visible = t.id === activeId;
+        const visible = t.id === activeTabId;
         return (
           <div
             key={t.id}

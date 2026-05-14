@@ -1,6 +1,5 @@
 export { TabBar } from "./TabBar";
 export {
-  MAX_PANES_PER_TAB,
   useTabs,
   type Tab,
   type TerminalTab,
@@ -9,5 +8,6 @@ export {
   type AiDiffTab,
   type AiDiffStatus,
   type TabPatch,
+  type UseTabsInit,
 } from "./lib/useTabs";
 export { useWorkspaceCwd } from "./lib/useWorkspaceCwd";

@@ -1,22 +1,23 @@
+import { cn } from "@/lib/utils";
 import type { Tab } from "@/modules/tabs";
 import type { SearchAddon } from "@xterm/addon-search";
 import { useEffect, useRef } from "react";
-import { PaneTreeView } from "./PaneTreeView";
-import type { TerminalPaneHandle } from "./TerminalPane";
-import { leafIds } from "./lib/panes";
+import { TerminalPane, type TerminalPaneHandle } from "./TerminalPane";
 import { type TeraxOpenInput } from "./lib/useTerminalSession";
 
 type Props = {
+  /** Tabs already scoped to this leaf. */
   tabs: Tab[];
-  activeId: number;
-  /** Register/unregister handle by leaf id (not tab id). */
-  registerHandle: (leafId: number, handle: TerminalPaneHandle | null) => void;
-  onSearchReady: (leafId: number, addon: SearchAddon) => void;
-  onCwd: (leafId: number, cwd: string) => void;
-  onDetectedLocalUrl: (leafId: number, url: string) => void;
-  onExit: (leafId: number, code: number) => void;
-  onTeraxOpen?: (leafId: number, input: TeraxOpenInput) => void;
-  onFocusLeaf: (tabId: number, leafId: number) => void;
+  /** Tab id currently visible in this leaf (or null when the leaf is empty). */
+  activeTabId: number | null;
+  /** This leaf is the focused leaf in the workspace — feeds TerminalPane.focused. */
+  leafFocused: boolean;
+  registerHandle: (tabId: number, handle: TerminalPaneHandle | null) => void;
+  onSearchReady: (tabId: number, addon: SearchAddon) => void;
+  onCwd: (tabId: number, cwd: string) => void;
+  onDetectedLocalUrl: (tabId: number, url: string) => void;
+  onExit: (tabId: number, code: number) => void;
+  onTeraxOpen?: (tabId: number, input: TeraxOpenInput) => void;
 };
 
 type Bundle = {
@@ -30,14 +31,14 @@ type Bundle = {
 
 export function TerminalStack({
   tabs,
-  activeId,
+  activeTabId,
+  leafFocused,
   registerHandle,
   onSearchReady,
   onCwd,
   onDetectedLocalUrl,
   onExit,
   onTeraxOpen,
-  onFocusLeaf,
 }: Props) {
   const terminals = tabs.filter((t) => t.kind === "terminal");
 
@@ -67,42 +68,55 @@ export function TerminalStack({
   }, [onTeraxOpen]);
 
   const bundles = useRef(new Map<number, Bundle>());
-  const getBundle = (leafId: number): Bundle => {
-    let b = bundles.current.get(leafId);
+  const getBundle = (tabId: number): Bundle => {
+    let b = bundles.current.get(tabId);
     if (!b) {
       b = {
-        setRef: (h) => registerRef.current(leafId, h),
-        onSearch: (addon) => searchReadyRef.current(leafId, addon),
-        onCwd: (cwd) => cwdRef.current(leafId, cwd),
-        onDetectedUrl: (url) => detectedUrlRef.current(leafId, url),
-        onExit: (code) => exitRef.current(leafId, code),
-        onTeraxOpen: (input) => teraxOpenRef.current?.(leafId, input),
+        setRef: (h) => registerRef.current(tabId, h),
+        onSearch: (addon) => searchReadyRef.current(tabId, addon),
+        onCwd: (cwd) => cwdRef.current(tabId, cwd),
+        onDetectedUrl: (url) => detectedUrlRef.current(tabId, url),
+        onExit: (code) => exitRef.current(tabId, code),
+        onTeraxOpen: (input) => teraxOpenRef.current?.(tabId, input),
       };
-      bundles.current.set(leafId, b);
+      bundles.current.set(tabId, b);
     }
     return b;
   };
 
   useEffect(() => {
-    const live = new Set<number>();
-    for (const t of terminals) for (const id of leafIds(t.paneTree)) live.add(id);
+    const live = new Set(terminals.map((t) => t.id));
     for (const id of bundles.current.keys()) {
       if (!live.has(id)) bundles.current.delete(id);
     }
   }, [terminals]);
 
+  if (terminals.length === 0) return null;
   return (
     <div className="relative h-full w-full">
       {terminals.map((t) => {
-        const tabVisible = t.id === activeId;
+        const visible = t.id === activeTabId;
+        const b = getBundle(t.id);
         return (
-          <div key={t.id} className="absolute inset-0">
-            <PaneTreeView
-              node={t.paneTree}
-              tabVisible={tabVisible}
-              activeLeafId={t.activeLeafId}
-              onFocusLeaf={(leafId) => onFocusLeaf(t.id, leafId)}
-              getBundle={getBundle}
+          <div
+            key={t.id}
+            className={cn(
+              "absolute inset-0",
+              !visible && "invisible pointer-events-none",
+            )}
+            aria-hidden={!visible}
+          >
+            <TerminalPane
+              leafId={t.id}
+              visible={visible}
+              focused={visible && leafFocused}
+              initialCwd={t.kind === "terminal" ? t.cwd : undefined}
+              ref={b.setRef}
+              onSearchReady={(_id, addon) => b.onSearch(addon)}
+              onCwd={(_id, cwd) => b.onCwd(cwd)}
+              onDetectedLocalUrl={(_id, url) => b.onDetectedUrl(url)}
+              onExit={(_id, code) => b.onExit(code)}
+              onTeraxOpen={(_id, input) => b.onTeraxOpen(input)}
             />
           </div>
         );

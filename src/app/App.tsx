@@ -1,9 +1,9 @@
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,7 +14,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { cn } from "@/lib/utils";
 import {
   AgentRunBridge,
   AiInputBar,
@@ -28,19 +27,24 @@ import { AiInputBarConnect } from "@/modules/ai/components/AiInputBar";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
 import { useAgentsStore } from "@/modules/ai/store/agentsStore";
 import { useSnippetsStore } from "@/modules/ai/store/snippetsStore";
-import {
-  AiDiffStack,
-  EditorStack,
-  NewEditorDialog,
-  type EditorPaneHandle,
-} from "@/modules/editor";
+import { NewEditorDialog, type EditorPaneHandle } from "@/modules/editor";
 import { FileExplorer } from "@/modules/explorer";
+import { useProjectRoots } from "@/modules/workspace";
 import {
-  Header,
   type SearchInlineHandle,
   type SearchTarget,
 } from "@/modules/header";
-import { PreviewStack, type PreviewPaneHandle } from "@/modules/preview";
+import {
+  LeafContent,
+  LeafTabBar,
+  MAX_LEAVES,
+  PaneTree,
+  leafContaining,
+  leaves as treeLeaves,
+  useWorkspaceLayout,
+  type LayoutLeaf,
+} from "@/modules/panes";
+import { type PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { onKeysChanged } from "@/modules/settings/store";
@@ -50,13 +54,10 @@ import {
   type ShortcutHandlers,
 } from "@/modules/shortcuts";
 import { StatusBar } from "@/modules/statusbar";
-import { MAX_PANES_PER_TAB, useTabs, useWorkspaceCwd } from "@/modules/tabs";
+import { useTabs, useWorkspaceCwd, type Tab } from "@/modules/tabs";
 import {
   disposeSession,
-  hasLeaf,
-  leafIds,
   respawnSession,
-  TerminalStack,
   type TerminalPaneHandle,
   type TeraxOpenInput,
 } from "@/modules/terminal";
@@ -79,39 +80,55 @@ function sameOrigin(a: string, b: string): boolean {
   }
 }
 
+// Axiom: explorer root is PINNED to the vault (Obsidian-style), not the
+// active terminal's cwd. Terminal can `cd` anywhere and the file tree
+// stays put. `inheritedCwdForNewTab` still respects terminal cwd so new
+// terminals open where the last one was.
+const AXIOM_VAULT_ROOT = "C:/code/projects/obsidian_vault";
+
 export default function App() {
+  const layout = useWorkspaceLayout();
   const {
     tabs,
-    activeId,
-    setActiveId,
-    newTab,
-    openFileTab,
+    tabsRef,
+    newTerminalTab,
+    openFileTab: registryOpenFileTab,
     pinTab,
-    newPreviewTab,
-    openAiDiffTab,
+    newPreviewTab: registryNewPreviewTab,
+    openAiDiffTab: registryOpenAiDiffTab,
     setAiDiffStatus,
-    closeTab,
+    removeTab: registryRemoveTab,
     updateTab,
-    selectByIndex,
-    setLeafCwd,
-    focusPane,
-    focusNextPaneInTab,
-    splitActivePane,
-    closeActivePane,
-    closePaneByLeaf,
-  } = useTabs({ cwd: "C:/code/projects/obsidian_vault" });
+  } = useTabs({ reserveId: layout.nextId });
 
-  // Mirror `tabs` into a ref so callbacks scheduled with `setTimeout`
-  // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
+  // Bootstrap a single terminal tab on first mount so the workspace isn't
+  // empty. Old code did this implicitly via `useTabs({ cwd })`.
+  const bootstrapped = useRef(false);
+  useEffect(() => {
+    if (bootstrapped.current) return;
+    bootstrapped.current = true;
+    const id = newTerminalTab(AXIOM_VAULT_ROOT);
+    layout.appendTabToFocused(id);
+  }, [layout, newTerminalTab]);
 
-  const activeTerminalTab = useMemo(() => {
-    const t = tabs.find((x) => x.id === activeId);
-    return t && t.kind === "terminal" ? t : null;
-  }, [tabs, activeId]);
-  const activeLeafId = activeTerminalTab?.activeLeafId ?? null;
+  const tabsById = useMemo(() => {
+    const m = new Map<number, Tab>();
+    for (const t of tabs) m.set(t.id, t);
+    return m;
+  }, [tabs]);
 
+  const focusedLeafId = layout.focusedLeafId;
+  const focusedLeaf = layout.focusedLeaf;
+  const activeTabId = focusedLeaf?.activeTabId ?? null;
+  const activeTab =
+    activeTabId !== null ? (tabsById.get(activeTabId) ?? null) : null;
+  const isTerminalTab = activeTab?.kind === "terminal";
+  const isEditorTab = activeTab?.kind === "editor";
+  const activeTerminalTabId =
+    activeTab?.kind === "terminal" ? activeTab.id : null;
+
+  // Per-tab handle/state maps. Terminal sessions are tab-id keyed in the new
+  // model — `useTerminalSession` uses the tab id as the PTY session id.
   const searchAddons = useRef<Map<number, SearchAddon>>(new Map());
   const [activeSearchAddon, setActiveSearchAddon] =
     useState<SearchAddon | null>(null);
@@ -136,7 +153,6 @@ export default function App() {
   const [home, setHome] = useState<string | null>(null);
   const [pendingCloseTab, setPendingCloseTab] = useState<number | null>(null);
   useEffect(() => {
-    // Forward-slash form so explorerRoot stays equal across home → OSC 7.
     homeDir()
       .then((p) => setHome(p.replace(/\\/g, "/")))
       .catch(() => setHome(null));
@@ -144,7 +160,6 @@ export default function App() {
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // Axiom: Obsidian-style double-Shift to open the command palette.
   useDoubleShift(() => setPaletteOpen((v) => !v));
   const [newEditorOpen, setNewEditorOpen] = useState(false);
   const miniOpen = useChatStore((s) => s.mini.open);
@@ -177,8 +192,6 @@ export default function App() {
     };
   }, [setApiKeys]);
 
-  // Hydrate the cross-window preference store and mirror the default model
-  // into chatStore so the dropdown reflects what the user picked in Settings.
   const initPrefs = usePreferencesStore((s) => s.init);
   const prefDefaultModel = usePreferencesStore((s) => s.defaultModelId);
   const prefsHydrated = usePreferencesStore((s) => s.hydrated);
@@ -197,16 +210,7 @@ export default function App() {
     void useSnippetsStore.getState().hydrate();
   }, [hydrateSessions]);
 
-  const activeTab = tabs.find((t) => t.id === activeId);
-  const isTerminalTab = activeTab?.kind === "terminal";
-  const isEditorTab = activeTab?.kind === "editor";
-  const isPreviewTab = activeTab?.kind === "preview";
-  const isAiDiffTab = activeTab?.kind === "ai-diff";
-
-  // When an AI diff is approved (write_file applied to disk), reload any
-  // open editor tabs for that path so the user sees the new content. We
-  // track which approvalIds we've already handled to fire the reload only
-  // once per applied diff.
+  // Reload editor tabs when an AI diff for that path is approved on disk.
   const appliedDiffsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     for (const t of tabs) {
@@ -222,34 +226,44 @@ export default function App() {
     }
   }, [tabs]);
 
-  // Axiom: explorer root is PINNED to the vault (Obsidian-style), not the
-  // active terminal's cwd. Terminal can `cd` anywhere and the file tree
-  // stays put. `inheritedCwdForNewTab` still respects terminal cwd so new
-  // terminals open where the last one was.
-  const AXIOM_VAULT_ROOT = "C:/code/projects/obsidian_vault";
-  const { inheritedCwdForNewTab } = useWorkspaceCwd(activeTab, tabs, home);
-  const explorerRoot = AXIOM_VAULT_ROOT;
+  const { inheritedCwdForNewTab } = useWorkspaceCwd(
+    activeTab ?? undefined,
+    tabs,
+    home,
+  );
+  // Obsidian-style multi-root workspace: the explorer renders N pinned
+  // project roots from a persisted list. `useWorkspaceCwd` only owns the
+  // "where should a new terminal start?" question — explorer roots are
+  // independent of any tab's cwd.
+  const { roots: projectRoots, addRoot, removeRoot } = useProjectRoots();
+  // For AI-bridge and NewEditorDialog fallbacks: prefer the first pinned
+  // root, else home.
+  const primaryRoot = projectRoots[0] ?? null;
 
   useEffect(() => {
     setActiveSearchAddon(
-      activeLeafId !== null ? (searchAddons.current.get(activeLeafId) ?? null) : null,
+      activeTerminalTabId !== null
+        ? (searchAddons.current.get(activeTerminalTabId) ?? null)
+        : null,
     );
-    setActiveEditorHandle(editorRefs.current.get(activeId) ?? null);
+    setActiveEditorHandle(
+      activeTabId !== null ? (editorRefs.current.get(activeTabId) ?? null) : null,
+    );
     setActiveDetectedUrl(
-      activeLeafId !== null ? (detectedUrls.current.get(activeLeafId) ?? null) : null,
+      activeTerminalTabId !== null
+        ? (detectedUrls.current.get(activeTerminalTabId) ?? null)
+        : null,
     );
-  }, [activeId, activeLeafId]);
+  }, [activeTabId, activeTerminalTabId]);
 
   const handleDetectedLocalUrl = useCallback(
-    (leafId: number, url: string) => {
-      detectedUrls.current.set(leafId, url);
-      if (leafId === activeLeafId) setActiveDetectedUrl(url);
+    (tabId: number, url: string) => {
+      detectedUrls.current.set(tabId, url);
+      if (tabId === activeTerminalTabId) setActiveDetectedUrl(url);
     },
-    [activeLeafId],
+    [activeTerminalTabId],
   );
 
-  // Suppress the chip once a preview tab already targets the detected URL —
-  // avoids prompting users to re-open a tab they already have.
   const detectedPreviewUrl = useMemo(() => {
     if (!isTerminalTab || !activeDetectedUrl) return null;
     const alreadyOpen = tabs.some(
@@ -259,39 +273,38 @@ export default function App() {
   }, [isTerminalTab, activeDetectedUrl, tabs]);
 
   const handleSearchReady = useCallback(
-    (leafId: number, addon: SearchAddon) => {
-      searchAddons.current.set(leafId, addon);
-      if (leafId === activeLeafId) setActiveSearchAddon(addon);
+    (tabId: number, addon: SearchAddon) => {
+      searchAddons.current.set(tabId, addon);
+      if (tabId === activeTerminalTabId) setActiveSearchAddon(addon);
     },
-    [activeLeafId],
+    [activeTerminalTabId],
   );
 
   const disposeTab = useCallback(
     (id: number) => {
-      // Terminal-leaf-keyed maps (terminalRefs/searchAddons/detectedUrls)
-      // are pruned by the effect below as the pane tree changes; only the
-      // tab-id-keyed handles need explicit cleanup here.
       editorRefs.current.delete(id);
       previewRefs.current.delete(id);
-      closeTab(id);
+      // Remove from layout first so the LeafContent stops mounting it; the
+      // registry removal then drops the tab object and (for terminals) the
+      // disposal effect below tears down the PTY session.
+      layout.removeTab(id);
+      registryRemoveTab(id);
     },
-    [closeTab],
+    [layout, registryRemoveTab],
   );
 
-  // Drives session disposal off the pane tree, not React lifecycles —
-  // split/unsplit re-mount components but the leaf is still live.
-  const liveLeavesRef = useRef<Set<number>>(new Set());
+  // Drives session disposal off the registry — split/unsplit re-mounts
+  // components but the terminal tab id is the session id.
+  const liveTerminalsRef = useRef<Set<number>>(new Set());
   useEffect(() => {
     const live = new Set<number>();
     for (const t of tabs) {
-      if (t.kind === "terminal") {
-        for (const id of leafIds(t.paneTree)) live.add(id);
-      }
+      if (t.kind === "terminal") live.add(t.id);
     }
-    for (const id of liveLeavesRef.current) {
+    for (const id of liveTerminalsRef.current) {
       if (!live.has(id)) disposeSession(id);
     }
-    liveLeavesRef.current = live;
+    liveTerminalsRef.current = live;
     for (const k of [...terminalRefs.current.keys()])
       if (!live.has(k)) terminalRefs.current.delete(k);
     for (const k of [...searchAddons.current.keys()])
@@ -302,14 +315,14 @@ export default function App() {
 
   const handleClose = useCallback(
     (id: number) => {
-      const t = tabs.find((x) => x.id === id);
+      const t = tabsRef.current.find((x) => x.id === id);
       if (t?.kind === "editor" && t.dirty) {
         setPendingCloseTab(id);
         return;
       }
       disposeTab(id);
     },
-    [tabs, disposeTab],
+    [tabsRef, disposeTab],
   );
 
   const confirmClose = useCallback(() => {
@@ -325,26 +338,36 @@ export default function App() {
 
   const cycleTab = useCallback(
     (delta: 1 | -1) => {
-      if (tabs.length < 2) return;
-      const idx = tabs.findIndex((t) => t.id === activeId);
-      const nextIdx = (idx + delta + tabs.length) % tabs.length;
-      setActiveId(tabs[nextIdx].id);
+      const leaf = layout.focusedLeaf;
+      if (!leaf || leaf.tabIds.length < 2) return;
+      const idx =
+        leaf.activeTabId !== null ? leaf.tabIds.indexOf(leaf.activeTabId) : -1;
+      const nextIdx = (idx + delta + leaf.tabIds.length) % leaf.tabIds.length;
+      layout.setActiveTab(leaf.id, leaf.tabIds[nextIdx]);
     },
-    [tabs, activeId, setActiveId],
+    [layout],
+  );
+
+  const selectByIndex = useCallback(
+    (idx: number) => {
+      const leaf = layout.focusedLeaf;
+      if (!leaf) return;
+      const id = leaf.tabIds[idx];
+      if (id !== undefined) layout.setActiveTab(leaf.id, id);
+    },
+    [layout],
   );
 
   const captureActiveSelection = useCallback((): string | null => {
-    const t = tabs.find((x) => x.id === activeId);
-    if (!t) return null;
-    if (t.kind === "terminal") {
-      const lid = t.activeLeafId;
-      return terminalRefs.current.get(lid)?.getSelection() ?? null;
+    if (!activeTab) return null;
+    if (activeTab.kind === "terminal") {
+      return terminalRefs.current.get(activeTab.id)?.getSelection() ?? null;
     }
-    if (t.kind === "editor") {
-      return editorRefs.current.get(activeId)?.getSelection() ?? null;
+    if (activeTab.kind === "editor") {
+      return editorRefs.current.get(activeTab.id)?.getSelection() ?? null;
     }
     return null;
-  }, [tabs, activeId]);
+  }, [activeTab]);
 
   const togglePanelAndFocus = useCallback(() => {
     if (!hasComposer) {
@@ -367,8 +390,6 @@ export default function App() {
         void openSettingsWindow("models");
         return;
       }
-      // Dispatch a window event the composer listens for. Same pattern as
-      // selections — keeps file-explorer decoupled from the AI module.
       window.dispatchEvent(
         new CustomEvent<string>("terax:ai-attach-file", { detail: path }),
       );
@@ -420,7 +441,6 @@ export default function App() {
     };
     const onUp = (e: MouseEvent) => {
       if (isInsideAi(e.target)) return;
-      // Defer one tick so xterm/CodeMirror finalize the selection.
       setTimeout(() => {
         const text = captureActiveSelection();
         if (text && text.trim().length > 0) {
@@ -444,14 +464,16 @@ export default function App() {
     setAskPopup(null);
   }, [askFromSelection]);
 
-  const openNewTab = useCallback(() => {
-    newTab(inheritedCwdForNewTab());
-  }, [newTab, inheritedCwdForNewTab]);
+  const openNewTerminalTabInFocused = useCallback(() => {
+    const cwd = inheritedCwdForNewTab();
+    const id = newTerminalTab(cwd);
+    layout.appendTabToFocused(id);
+  }, [newTerminalTab, layout, inheritedCwdForNewTab]);
 
   const sendCd = useCallback(
     (path: string) => {
-      if (activeLeafId === null) return;
-      const term = terminalRefs.current.get(activeLeafId);
+      if (activeTerminalTabId === null) return;
+      const term = terminalRefs.current.get(activeTerminalTabId);
       if (!term) return;
       const quoted = path.includes(" ")
         ? `'${path.replace(/'/g, `'\\''`)}'`
@@ -459,16 +481,15 @@ export default function App() {
       term.write(`cd ${quoted}\r`);
       term.focus();
     },
-    [activeLeafId],
+    [activeTerminalTabId],
   );
 
   const cdInNewTab = useCallback(
     (path: string) => {
-      const tabId = newTab(path);
+      const tabId = newTerminalTab(path);
+      layout.appendTabToFocused(tabId);
       setTimeout(() => {
-        const tab = tabsRef.current.find((x) => x.id === tabId);
-        if (!tab || tab.kind !== "terminal") return;
-        const t = terminalRefs.current.get(tab.activeLeafId);
+        const t = terminalRefs.current.get(tabId);
         if (!t) return;
         const quoted = path.includes(" ")
           ? `'${path.replace(/'/g, `'\\''`)}'`
@@ -477,16 +498,53 @@ export default function App() {
         t.focus();
       }, 80);
     },
-    [newTab],
+    [newTerminalTab, layout],
+  );
+
+  const openPreviewTab = useCallback(
+    (url: string) => {
+      const id = registryNewPreviewTab(url);
+      layout.appendTabToFocused(id);
+      if (!url) {
+        setTimeout(() => previewRefs.current.get(id)?.focusAddressBar(), 0);
+      }
+      return id;
+    },
+    [registryNewPreviewTab, layout],
+  );
+
+  const openAiDiffTab = useCallback(
+    (input: {
+      path: string;
+      originalContent: string;
+      proposedContent: string;
+      approvalId: string;
+      isNewFile: boolean;
+    }) => {
+      const { tabId, created } = registryOpenAiDiffTab(input);
+      if (created) layout.appendTabToFocused(tabId);
+      else {
+        const owner = leafContaining(layout.tree, tabId);
+        if (owner) layout.setActiveTab(owner.id, tabId);
+        else layout.appendTabToFocused(tabId);
+      }
+      return tabId;
+    },
+    [registryOpenAiDiffTab, layout],
   );
 
   const handleOpenFile = useCallback(
     (path: string, pin?: boolean) => {
-      // Explorer defaults to preview (pin=false); explicit actions like
-      // context-menu "Open" pass pin=true for a persistent tab.
-      openFileTab(path, pin ?? false);
+      const { tabId, created } = registryOpenFileTab(path, pin ?? false);
+      if (created) {
+        layout.appendTabToFocused(tabId);
+        return;
+      }
+      const owner = leafContaining(layout.tree, tabId);
+      if (owner) layout.setActiveTab(owner.id, tabId);
+      else layout.appendTabToFocused(tabId);
     },
-    [openFileTab],
+    [registryOpenFileTab, layout],
   );
 
   const handlePathRenamed = useCallback(
@@ -524,49 +582,39 @@ export default function App() {
 
   const activeFilePath = activeTab?.kind === "editor" ? activeTab.path : null;
 
-  const openPreviewTab = useCallback(
-    (url: string) => {
-      const id = newPreviewTab(url);
-      // Focus the address bar if the URL is empty so the user can type.
-      if (!url) {
-        setTimeout(() => previewRefs.current.get(id)?.focusAddressBar(), 0);
-      }
-      return id;
-    },
-    [newPreviewTab],
-  );
-
-  const splitActivePaneInActiveTab = useCallback(
+  const splitInDirection = useCallback(
     (dir: "row" | "col") => {
-      const t = tabsRef.current.find((x) => x.id === activeId);
-      if (!t || t.kind !== "terminal") return;
-      splitActivePane(activeId, dir);
+      const newId = layout.splitFocusedLeaf(dir);
+      if (newId === null) return;
+      const cwd = inheritedCwdForNewTab();
+      const tabId = newTerminalTab(cwd);
+      layout.appendTabToLeaf(newId, tabId);
     },
-    [activeId, splitActivePane],
+    [layout, newTerminalTab, inheritedCwdForNewTab],
   );
 
   const handleCloseTabOrPane = useCallback(() => {
-    const t = tabsRef.current.find((x) => x.id === activeId);
-    if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
-      closeActivePane(activeId);
-      return;
-    }
-    handleClose(activeId);
-  }, [activeId, closeActivePane, handleClose]);
+    if (activeTabId === null) return;
+    handleClose(activeTabId);
+  }, [activeTabId, handleClose]);
 
   const shortcutHandlers = useMemo<ShortcutHandlers>(
     () => ({
-      "tab.new": openNewTab,
+      "tab.new": openNewTerminalTabInFocused,
       "tab.newPreview": () => openPreviewTab(""),
       "tab.newEditor": () => setNewEditorOpen(true),
       "tab.close": handleCloseTabOrPane,
       "tab.next": () => cycleTab(1),
       "tab.prev": () => cycleTab(-1),
       "tab.selectByIndex": (e) => selectByIndex(parseInt(e.key, 10) - 1),
-      "pane.splitRight": () => splitActivePaneInActiveTab("row"),
-      "pane.splitDown": () => splitActivePaneInActiveTab("col"),
-      "pane.focusNext": () => focusNextPaneInTab(activeId, 1),
-      "pane.focusPrev": () => focusNextPaneInTab(activeId, -1),
+      "pane.splitRight": () => splitInDirection("row"),
+      "pane.splitDown": () => splitInDirection("col"),
+      "pane.focusNext": () => layout.focusNextLeaf(1),
+      "pane.focusPrev": () => layout.focusNextLeaf(-1),
+      "pane.focusLeft": () => layout.focusInDirection("left"),
+      "pane.focusRight": () => layout.focusInDirection("right"),
+      "pane.focusUp": () => layout.focusInDirection("up"),
+      "pane.focusDown": () => layout.focusInDirection("down"),
       "search.focus": () => searchInlineRef.current?.focus(),
       "ai.toggle": togglePanelAndFocus,
       "ai.askSelection": askFromSelection,
@@ -575,14 +623,13 @@ export default function App() {
       "sidebar.toggle": toggleSidebar,
     }),
     [
-      activeId,
-      cycleTab,
-      handleCloseTabOrPane,
-      openNewTab,
+      openNewTerminalTabInFocused,
       openPreviewTab,
+      handleCloseTabOrPane,
+      cycleTab,
       selectByIndex,
-      splitActivePaneInActiveTab,
-      focusNextPaneInTab,
+      splitInDirection,
+      layout,
       togglePanelAndFocus,
       askFromSelection,
       toggleSidebar,
@@ -592,9 +639,9 @@ export default function App() {
   useGlobalShortcuts(shortcutHandlers);
 
   const registerTerminalHandle = useCallback(
-    (leafId: number, h: TerminalPaneHandle | null) => {
-      if (h) terminalRefs.current.set(leafId, h);
-      else terminalRefs.current.delete(leafId);
+    (tabId: number, h: TerminalPaneHandle | null) => {
+      if (h) terminalRefs.current.set(tabId, h);
+      else terminalRefs.current.delete(tabId);
     },
     [],
   );
@@ -603,9 +650,9 @@ export default function App() {
     (id: number, h: EditorPaneHandle | null) => {
       if (h) editorRefs.current.set(id, h);
       else editorRefs.current.delete(id);
-      if (id === activeId) setActiveEditorHandle(h);
+      if (id === activeTabId) setActiveEditorHandle(h);
     },
-    [activeId],
+    [activeTabId],
   );
 
   const registerPreviewHandle = useCallback(
@@ -622,40 +669,31 @@ export default function App() {
   );
 
   const handleTerminalCwd = useCallback(
-    (leafId: number, cwd: string) => setLeafCwd(leafId, cwd),
-    [setLeafCwd],
+    (tabId: number, cwd: string) => updateTab(tabId, { cwd }),
+    [updateTab],
   );
 
-  const handleFocusLeaf = useCallback(
-    (tabId: number, leafId: number) => focusPane(tabId, leafId),
-    [focusPane],
-  );
-
-  const handleLeafExit = useCallback(
-    (leafId: number, _code: number) => {
+  const handleTerminalExit = useCallback(
+    (tabId: number, _code: number) => {
       const all = tabsRef.current;
-      const tab = all.find(
-        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
-      );
+      const tab = all.find((t) => t.id === tabId);
       if (!tab || tab.kind !== "terminal") return;
-      const isLast =
-        leafIds(tab.paneTree).length === 1 &&
-        all.filter((t) => t.kind === "terminal").length === 1;
-      if (isLast) {
-        void respawnSession(leafId, tab.cwd);
+      const allTerminals = all.filter((t) => t.kind === "terminal");
+      if (allTerminals.length === 1) {
+        void respawnSession(tabId, tab.cwd);
       } else {
-        closePaneByLeaf(leafId);
+        layout.removeTab(tabId);
+        registryRemoveTab(tabId);
       }
     },
-    [closePaneByLeaf],
+    [tabsRef, layout, registryRemoveTab],
   );
 
   const handleTeraxOpen = useCallback(
     (_tabId: number, input: TeraxOpenInput) => {
-      // Always open in a new tab
-      openFileTab(input.file);
+      handleOpenFile(input.file);
     },
-    [openFileTab],
+    [handleOpenFile],
   );
 
   const handleEditorDirty = useCallback(
@@ -664,11 +702,11 @@ export default function App() {
   );
 
   const searchTarget = useMemo<SearchTarget>(() => {
-    if (isTerminalTab && activeSearchAddon)
+    if (isTerminalTab && activeSearchAddon && activeTerminalTabId !== null)
       return {
         kind: "terminal",
         addon: activeSearchAddon,
-        focus: () => terminalRefs.current.get(activeId)?.focus(),
+        focus: () => terminalRefs.current.get(activeTerminalTabId)?.focus(),
       };
     if (isEditorTab && activeEditorHandle)
       return {
@@ -677,75 +715,163 @@ export default function App() {
         focus: () => activeEditorHandle.focus(),
       };
     return null;
-  }, [isTerminalTab, isEditorTab, activeId, activeSearchAddon, activeEditorHandle]);
+  }, [
+    isTerminalTab,
+    isEditorTab,
+    activeTerminalTabId,
+    activeSearchAddon,
+    activeEditorHandle,
+  ]);
+  // searchTarget is computed for parity with the prior Header's SearchInline;
+  // wired up if/when a per-leaf search overlay is reintroduced.
+  void searchTarget;
 
   const activeCwd =
     activeTab?.kind === "terminal" ? (activeTab.cwd ?? null) : null;
 
   useEffect(() => {
-    const findCwd = () => {
-      const active = tabs.find((x) => x.id === activeId);
-      if (active?.kind === "terminal" && active.cwd) return active.cwd;
-      for (let i = tabs.length - 1; i >= 0; i--) {
-        const t = tabs[i];
-        if (t.kind === "terminal" && t.cwd) return t.cwd;
-      }
-      return explorerRoot ?? home ?? null;
-    };
-
     setLive({
-      getCwd: findCwd,
+      getCwd: () => {
+        if (activeTab?.kind === "terminal" && activeTab.cwd)
+          return activeTab.cwd;
+        for (let i = tabs.length - 1; i >= 0; i--) {
+          const t = tabs[i];
+          if (t.kind === "terminal" && t.cwd) return t.cwd;
+        }
+        return primaryRoot ?? home ?? null;
+      },
       getTerminalContext: () => {
-        const t = tabs.find((x) => x.id === activeId);
-        if (t?.kind !== "terminal") return null;
-        return terminalRefs.current.get(t.activeLeafId)?.getBuffer(300) ?? null;
+        if (activeTab?.kind !== "terminal") return null;
+        return terminalRefs.current.get(activeTab.id)?.getBuffer(300) ?? null;
       },
       injectIntoActivePty: (text) => {
-        const t = tabs.find((x) => x.id === activeId);
-        if (t?.kind !== "terminal") return false;
-        const term = terminalRefs.current.get(t.activeLeafId);
+        if (activeTab?.kind !== "terminal") return false;
+        const term = terminalRefs.current.get(activeTab.id);
         if (!term) return false;
         term.write(text);
         term.focus();
         return true;
       },
-      getWorkspaceRoot: () => explorerRoot ?? home ?? null,
-      getActiveFile: () => {
-        const t = tabs.find((x) => x.id === activeId);
-        return t?.kind === "editor" ? t.path : null;
-      },
+      getWorkspaceRoot: () => primaryRoot ?? home ?? null,
+      getActiveFile: () =>
+        activeTab?.kind === "editor" ? activeTab.path : null,
       openPreview: (url: string) => {
         openPreviewTab(url);
         return true;
       },
     });
-  }, [setLive, activeId, tabs, explorerRoot, home, openPreviewTab]);
+  }, [setLive, activeTab, tabs, primaryRoot, home, openPreviewTab]);
+
+  const leafCount = treeLeaves(layout.tree).length;
+  const canSplit = leafCount < MAX_LEAVES;
+
+  const renderLeaf = useCallback(
+    (leaf: LayoutLeaf) => {
+      const leafTabs = leaf.tabIds
+        .map((id) => tabsById.get(id))
+        .filter((t): t is Tab => t !== undefined);
+      const isTopLeft = leaf.id === layout.topLeftLeafId;
+      const isTopRight = leaf.id === layout.topRightLeafId;
+      const focused = leaf.id === focusedLeafId;
+      return (
+        <div
+          className="flex h-full min-h-0 w-full flex-col"
+          data-leaf={leaf.id}
+        >
+          <LeafTabBar
+            leafId={leaf.id}
+            tabIds={leaf.tabIds}
+            activeTabId={leaf.activeTabId}
+            tabsById={tabsById}
+            focused={focused}
+            isTopLeft={isTopLeft}
+            isTopRight={isTopRight}
+            onSelect={(tabId) => layout.setActiveTab(leaf.id, tabId)}
+            onClose={(tabId) => handleClose(tabId)}
+            onPin={pinTab}
+            onNewTerminal={() => {
+              layout.focusLeaf(leaf.id);
+              const cwd = inheritedCwdForNewTab();
+              const id = newTerminalTab(cwd);
+              layout.appendTabToLeaf(leaf.id, id);
+            }}
+            onNewEditor={() => {
+              layout.focusLeaf(leaf.id);
+              setNewEditorOpen(true);
+            }}
+            onNewPreview={() => {
+              layout.focusLeaf(leaf.id);
+              openPreviewTab("");
+            }}
+            onSplitRight={() => {
+              layout.focusLeaf(leaf.id);
+              splitInDirection("row");
+            }}
+            onSplitDown={() => {
+              layout.focusLeaf(leaf.id);
+              splitInDirection("col");
+            }}
+            canSplit={canSplit}
+            onToggleSidebar={toggleSidebar}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onOpenSettings={() => void openSettingsWindow()}
+            onFocus={() => layout.focusLeaf(leaf.id)}
+            onDropTab={(tabId) => layout.moveTab(tabId, leaf.id)}
+          />
+          <div className="relative min-h-0 flex-1">
+            <LeafContent
+              tabs={leafTabs}
+              activeTabId={leaf.activeTabId}
+              leafFocused={focused}
+              registerTerminalHandle={registerTerminalHandle}
+              registerEditorHandle={registerEditorHandle}
+              registerPreviewHandle={registerPreviewHandle}
+              onTerminalSearchReady={handleSearchReady}
+              onTerminalCwd={handleTerminalCwd}
+              onTerminalDetectedLocalUrl={handleDetectedLocalUrl}
+              onTerminalExit={handleTerminalExit}
+              onTeraxOpen={handleTeraxOpen}
+              onEditorDirty={handleEditorDirty}
+              onEditorCloseTab={disposeTab}
+              onPreviewUrlChange={handlePreviewUrl}
+              onAiDiffAccept={(id) => respondToApproval(id, true)}
+              onAiDiffReject={(id) => respondToApproval(id, false)}
+            />
+          </div>
+        </div>
+      );
+    },
+    [
+      tabsById,
+      layout,
+      focusedLeafId,
+      handleClose,
+      pinTab,
+      inheritedCwdForNewTab,
+      newTerminalTab,
+      openPreviewTab,
+      splitInDirection,
+      canSplit,
+      toggleSidebar,
+      registerTerminalHandle,
+      registerEditorHandle,
+      registerPreviewHandle,
+      handleSearchReady,
+      handleTerminalCwd,
+      handleDetectedLocalUrl,
+      handleTerminalExit,
+      handleTeraxOpen,
+      handleEditorDirty,
+      disposeTab,
+      handlePreviewUrl,
+      respondToApproval,
+    ],
+  );
 
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
         <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
-          <Header
-            tabs={tabs}
-            activeId={activeId}
-            onSelect={setActiveId}
-            onNew={openNewTab}
-            onNewPreview={() => openPreviewTab("")}
-            onNewEditor={() => setNewEditorOpen(true)}
-            onClose={handleClose}
-            onPin={pinTab}
-            onToggleSidebar={toggleSidebar}
-            onSplit={splitActivePaneInActiveTab}
-            canSplit={
-              activeTerminalTab !== null &&
-              leafIds(activeTerminalTab.paneTree).length < MAX_PANES_PER_TAB
-            }
-            onOpenShortcuts={() => setShortcutsOpen(true)}
-            onOpenSettings={() => void openSettingsWindow()}
-            searchTarget={searchTarget}
-            searchRef={searchInlineRef}
-          />
-
           <main className="flex min-h-0 flex-1 flex-col">
             <ResizablePanelGroup
               orientation="horizontal"
@@ -762,8 +888,10 @@ export default function App() {
               >
                 <div className="h-full border-r border-border/60 bg-card">
                   <FileExplorer
-                    rootPath={explorerRoot}
+                    roots={projectRoots}
                     onOpenFile={handleOpenFile}
+                    onAddRoot={() => void addRoot()}
+                    onRemoveRoot={removeRoot}
                     onPathRenamed={handlePathRenamed}
                     onPathDeleted={handlePathDeleted}
                     onRevealInTerminal={cdInNewTab}
@@ -775,68 +903,7 @@ export default function App() {
               <ResizablePanel id="workspace" defaultSize="78%" minSize="30%">
                 <div className="flex h-full min-h-0 flex-col">
                   <div className="relative min-h-0 flex-1">
-                    <div
-                      className={cn(
-                        "absolute inset-0 px-3 pt-2 pb-2",
-                        !isTerminalTab && "invisible pointer-events-none",
-                      )}
-                      aria-hidden={!isTerminalTab}
-                    >
-                      <TerminalStack
-                        tabs={tabs}
-                        activeId={activeId}
-                        registerHandle={registerTerminalHandle}
-                        onSearchReady={handleSearchReady}
-                        onCwd={handleTerminalCwd}
-                        onDetectedLocalUrl={handleDetectedLocalUrl}
-                        onExit={handleLeafExit}
-                        onTeraxOpen={handleTeraxOpen}
-                        onFocusLeaf={handleFocusLeaf}
-                      />
-                    </div>
-                    <div
-                      className={cn(
-                        "absolute inset-0 px-3 pt-2 pb-2",
-                        !isEditorTab && "invisible pointer-events-none",
-                      )}
-                      aria-hidden={!isEditorTab}
-                    >
-                      <EditorStack
-                        tabs={tabs}
-                        activeId={activeId}
-                        registerHandle={registerEditorHandle}
-                        onDirtyChange={handleEditorDirty}
-                        onCloseTab={disposeTab}
-                      />
-                    </div>
-                    <div
-                      className={cn(
-                        "absolute inset-0 px-3 pt-2 pb-2",
-                        !isPreviewTab && "invisible pointer-events-none",
-                      )}
-                      aria-hidden={!isPreviewTab}
-                    >
-                      <PreviewStack
-                        tabs={tabs}
-                        activeId={activeId}
-                        registerHandle={registerPreviewHandle}
-                        onUrlChange={handlePreviewUrl}
-                      />
-                    </div>
-                    <div
-                      className={cn(
-                        "absolute inset-0 px-3 pt-2 pb-2",
-                        !isAiDiffTab && "invisible pointer-events-none",
-                      )}
-                      aria-hidden={!isAiDiffTab}
-                    >
-                      <AiDiffStack
-                        tabs={tabs}
-                        activeId={activeId}
-                        onAccept={(id) => respondToApproval(id, true)}
-                        onReject={(id) => respondToApproval(id, false)}
-                      />
-                    </div>
+                    <PaneTree node={layout.tree} renderLeaf={renderLeaf} />
                   </div>
 
                   {keysLoaded ? (
@@ -912,8 +979,8 @@ export default function App() {
           <NewEditorDialog
             open={newEditorOpen}
             onOpenChange={setNewEditorOpen}
-            rootPath={explorerRoot ?? home}
-            onCreated={(path) => openFileTab(path)}
+            rootPath={primaryRoot ?? home}
+            onCreated={(path) => handleOpenFile(path, true)}
           />
 
           <UpdaterDialog />
