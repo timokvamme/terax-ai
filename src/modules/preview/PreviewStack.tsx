@@ -4,15 +4,17 @@ import { useEffect, useRef } from "react";
 import { PreviewPane, type PreviewPaneHandle } from "./PreviewPane";
 
 type Props = {
+  /** Tabs already scoped to this leaf. */
   tabs: Tab[];
-  activeId: number;
+  /** Tab id currently visible in this leaf. */
+  activeTabId: number | null;
   onUrlChange: (id: number, url: string) => void;
   registerHandle: (id: number, handle: PreviewPaneHandle | null) => void;
 };
 
 export function PreviewStack({
   tabs,
-  activeId,
+  activeTabId,
   onUrlChange,
   registerHandle,
 }: Props) {
@@ -63,7 +65,7 @@ export function PreviewStack({
   return (
     <div className="relative h-full w-full">
       {previews.map((t) => {
-        const visible = t.id === activeId;
+        const visible = t.id === activeTabId;
         return (
           <div
             key={t.id}

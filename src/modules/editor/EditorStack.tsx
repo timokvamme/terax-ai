@@ -4,8 +4,10 @@ import { useEffect, useRef } from "react";
 import { EditorPane, type EditorPaneHandle } from "./EditorPane";
 
 type Props = {
+  /** Tabs already scoped to this leaf. */
   tabs: Tab[];
-  activeId: number;
+  /** Tab id currently visible in this leaf. */
+  activeTabId: number | null;
   onDirtyChange: (id: number, dirty: boolean) => void;
   registerHandle: (id: number, handle: EditorPaneHandle | null) => void;
   onCloseTab: (id: number) => void;
@@ -13,17 +15,13 @@ type Props = {
 
 export function EditorStack({
   tabs,
-  activeId,
+  activeTabId,
   onDirtyChange,
   registerHandle,
   onCloseTab,
 }: Props) {
   const editors = tabs.filter((t): t is EditorTab => t.kind === "editor");
 
-  // Stable per-tab callbacks. Inline arrows in `ref` and `onDirtyChange`
-  // change identity every render, which makes React detach+reattach the ref
-  // callback and re-invoke `onDirtyChange`, triggering setState loops in
-  // the parent. Memoizing per id keeps each callback's identity stable.
   const registerRef = useRef(registerHandle);
   const dirtyRef = useRef(onDirtyChange);
   const closeRef = useRef(onCloseTab);
@@ -68,7 +66,6 @@ export function EditorStack({
     return cb;
   };
 
-  // Drop callback entries for closed tabs to avoid unbounded growth.
   useEffect(() => {
     const live = new Set(editors.map((t) => t.id));
     for (const id of refCallbacks.current.keys()) {
@@ -86,7 +83,7 @@ export function EditorStack({
   return (
     <div className="relative h-full w-full">
       {editors.map((t) => {
-        const visible = t.id === activeId;
+        const visible = t.id === activeTabId;
         return (
           <div
             key={t.id}
