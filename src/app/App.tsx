@@ -35,6 +35,7 @@ import {
   type EditorPaneHandle,
 } from "@/modules/editor";
 import { FileExplorer } from "@/modules/explorer";
+import { useProjectRoots } from "@/modules/workspace";
 import {
   Header,
   type SearchInlineHandle,
@@ -222,13 +223,15 @@ export default function App() {
     }
   }, [tabs]);
 
-  // Axiom: explorer root is PINNED to the vault (Obsidian-style), not the
-  // active terminal's cwd. Terminal can `cd` anywhere and the file tree
-  // stays put. `inheritedCwdForNewTab` still respects terminal cwd so new
-  // terminals open where the last one was.
-  const AXIOM_VAULT_ROOT = "C:/code/projects/obsidian_vault";
+  // Obsidian-style multi-root workspace: the explorer renders N pinned
+  // project roots from a persisted list. `useWorkspaceCwd` only owns the
+  // "where should a new terminal start?" question — explorer roots are
+  // independent of any tab's cwd.
   const { inheritedCwdForNewTab } = useWorkspaceCwd(activeTab, tabs, home);
-  const explorerRoot = AXIOM_VAULT_ROOT;
+  const { roots: projectRoots, addRoot, removeRoot } = useProjectRoots();
+  // For AI-bridge and NewEditorDialog fallbacks: prefer the first pinned
+  // root, else home.
+  const primaryRoot = projectRoots[0] ?? null;
 
   useEffect(() => {
     setActiveSearchAddon(
@@ -690,7 +693,7 @@ export default function App() {
         const t = tabs[i];
         if (t.kind === "terminal" && t.cwd) return t.cwd;
       }
-      return explorerRoot ?? home ?? null;
+      return primaryRoot ?? home ?? null;
     };
 
     setLive({
@@ -709,7 +712,7 @@ export default function App() {
         term.focus();
         return true;
       },
-      getWorkspaceRoot: () => explorerRoot ?? home ?? null,
+      getWorkspaceRoot: () => primaryRoot ?? home ?? null,
       getActiveFile: () => {
         const t = tabs.find((x) => x.id === activeId);
         return t?.kind === "editor" ? t.path : null;
@@ -719,7 +722,7 @@ export default function App() {
         return true;
       },
     });
-  }, [setLive, activeId, tabs, explorerRoot, home, openPreviewTab]);
+  }, [setLive, activeId, tabs, primaryRoot, home, openPreviewTab]);
 
   const shell = (
     <ThemeProvider>
@@ -762,8 +765,10 @@ export default function App() {
               >
                 <div className="h-full border-r border-border/60 bg-card">
                   <FileExplorer
-                    rootPath={explorerRoot}
+                    roots={projectRoots}
                     onOpenFile={handleOpenFile}
+                    onAddRoot={() => void addRoot()}
+                    onRemoveRoot={removeRoot}
                     onPathRenamed={handlePathRenamed}
                     onPathDeleted={handlePathDeleted}
                     onRevealInTerminal={cdInNewTab}
@@ -912,7 +917,7 @@ export default function App() {
           <NewEditorDialog
             open={newEditorOpen}
             onOpenChange={setNewEditorOpen}
-            rootPath={explorerRoot ?? home}
+            rootPath={primaryRoot ?? home}
             onCreated={(path) => openFileTab(path)}
           />
 
